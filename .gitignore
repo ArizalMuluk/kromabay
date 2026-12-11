@@ -1,0 +1,8 @@
+/target
+/dist
+/skills
+/unslop
+*.tar.gz
+*.zip
+.DS_Store
+Thumbs.db

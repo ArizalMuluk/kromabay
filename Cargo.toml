@@ -1,0 +1,28 @@
+[package]
+name = "lumagrade"
+version = "0.2.0"
+edition = "2024"
+description = "Lumagrade - Cross-platform GPU-accelerated color grading studio for Linux and Windows"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/ArizalMuluk/lumagrade"
+
+[dependencies]
+eframe = { version = "0.38.0", default-features = true }
+egui = "0.38.0"
+bytemuck = { version = "1.25", features = ["derive"] }
+half = { version = "2.7", features = ["bytemuck"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "webp", "bmp"] }
+rfd = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+env_logger = "0.11"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
