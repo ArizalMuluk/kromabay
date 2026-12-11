@@ -996,7 +996,7 @@ pub fn draw_color_wheel(ui: &mut Ui, title: &str, wheel: &mut ColorWheel) -> Sli
 
             // Circular 2D Chroma Wheel
             let avail_w = ui.available_width();
-            let wheel_dia = (avail_w - 8.0).clamp(84.0, 118.0);
+            let wheel_dia = (avail_w - 8.0).clamp(84.0, 108.0);
             ui.vertical_centered(|ui| {
                 let (w_rect, w_resp) =
                     ui.allocate_exact_size(Vec2::splat(wheel_dia), Sense::click_and_drag());

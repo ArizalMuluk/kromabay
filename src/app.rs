@@ -855,8 +855,8 @@ impl LumagradeApp {
     /// Lower Full-Width Color Grading Console + Bottom-Right Live Scopes.
     fn show_lower_console(&mut self, ui: &mut Ui) {
         egui::Panel::bottom("dr_lower_console")
-            .default_size(256.0)
-            .size_range(208.0..=352.0)
+            .default_size(296.0)
+            .size_range(220.0..=384.0)
             .frame(
                 egui::Frame::NONE
                     .fill(DR_BG_PANEL)

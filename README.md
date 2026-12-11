@@ -22,6 +22,14 @@
   <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows-232325" alt="Platforms" />
 </p>
 
+<p align="center">
+  <img src="assets/screenshots/lumagrade_color_wheels.png" alt="Lumagrade Color Page with 4-Way Color Wheels, Split Wipe, Serial Node Graph, and RGB Parade" width="100%" />
+</p>
+
+<p align="center">
+  <em>Color Page workspace showing 4-Way Primaries Color Wheels (Lift / Gamma / Gain / Offset), Split Wipe comparison, 4-Node Serial Graph, and live 10-bit RGB Parade.</em>
+</p>
+
 ---
 
 ## Overview
@@ -46,6 +54,12 @@ Lumagrade is a lightweight, fully offline desktop color grading application insp
   - **Full Undo / Redo**: Drag-grouped history (`Ctrl+Z` / `Ctrl+Shift+Z`) with interactive Grade History timeline.
 - **Video-Ready Architecture**
   - The `MediaSource` / `Frame` abstraction in `src/media/mod.rs` decouples media decoding from the GPU grading engine to support future video decoding without rewriting the shader or UI.
+
+### Primaries Deck Preview
+
+<p align="center">
+  <img src="assets/screenshots/lumagrade_primaries.png" alt="Lumagrade Primaries Deck with White Balance, Tonal Range, Color Presence, and RGB Parade" width="100%" />
+</p>
 
 ## Installation
 
