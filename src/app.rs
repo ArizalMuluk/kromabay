@@ -9,8 +9,9 @@ use egui::{
 
 use crate::gpu::{GpuExportJob, ViewportPaintCallback, init_gpu_resources};
 use crate::grading::{
-    ColorWheel, GradeParams, GradePreset, HistogramData, LayerVisibility, ParadeData,
-    apply_grade_cpu, compute_scopes, dot_luma, linear_to_srgb_channel_unclamped,
+    ColorWheel, CurveChannel, CurveChannelId, GradeParams, GradePreset, HistogramData,
+    LayerVisibility, ParadeData, ToneCurves, VectorscopeData, apply_grade_cpu, compute_scopes,
+    dot_luma, linear_to_srgb_channel_unclamped,
 };
 use crate::media::{
     Frame, MediaKind, MediaSource, StillImageSource, generate_sample_frame, load_image,
@@ -21,8 +22,9 @@ use crate::ui::{
     DR_BORDER_DARK, DR_BORDER_SUBTLE, DR_RED, DR_STATUS_ERR, DR_STATUS_OK, DR_TEXT, DR_TEXT_MUTED,
     DR_TEXT_SECONDARY, GradeNode, SliderCue, SliderResult, ToolButtonTone, UiIcon,
     apply_resolve_theme, dr_icon_button, dr_slider, dr_tab_strip, dr_tool_button,
-    draw_color_wheel, draw_dr_histogram, draw_dr_node_graph, draw_dr_parade, draw_split_overlay,
-    draw_still_card, draw_viewer_frame, paint_icon, paint_top_highlight,
+    draw_color_wheel, draw_dr_histogram, draw_dr_node_graph, draw_dr_parade, draw_dr_vectorscope,
+    draw_split_overlay, draw_still_card, draw_tone_curve_editor, draw_viewer_frame, paint_icon,
+    paint_top_highlight,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,12 +38,14 @@ enum StatusKind {
 enum ConsoleTab {
     Primaries,
     ColorWheels,
+    Curves,
     History,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScopeTab {
     Parade,
+    Vectorscope,
     Histogram,
     ClipInfo,
 }
@@ -66,7 +70,7 @@ enum BgEvent {
     ExportFinished(Result<PathBuf, String>),
 }
 
-pub struct LumagradeApp {
+pub struct KromabayApp {
     media: Box<dyn MediaSource>,
     params: GradeParams,
     node_vis: LayerVisibility,
@@ -88,6 +92,9 @@ pub struct LumagradeApp {
     scope_cache_key: Option<(u64, GradeParams, bool)>,
     histogram: HistogramData,
     parade: ParadeData,
+    vectorscope: VectorscopeData,
+    active_curve_ch: CurveChannelId,
+    curve_drag_pt: Option<usize>,
 
     // Background worker channel for non-blocking import & GPU export
     bg_tx: Sender<BgEvent>,
@@ -120,7 +127,7 @@ pub struct LumagradeApp {
     status: (String, StatusKind),
 }
 
-impl LumagradeApp {
+impl KromabayApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         apply_resolve_theme(&cc.egui_ctx);
 
@@ -138,7 +145,7 @@ impl LumagradeApp {
         let media: Box<dyn MediaSource> = Box::new(StillImageSource::new(sample));
 
         let initial_params = GradeParams::neutral();
-        let (histogram, parade) =
+        let (histogram, parade, vectorscope) =
             compute_scopes(scope_grid_w, scope_grid_h, &scope_grid, &initial_params, false);
         let (bg_tx, bg_rx) = mpsc::channel();
 
@@ -158,6 +165,9 @@ impl LumagradeApp {
             scope_cache_key: Some((scope_grid_frame_id, initial_params, false)),
             histogram,
             parade,
+            vectorscope,
+            active_curve_ch: CurveChannelId::Master,
+            curve_drag_pt: None,
             bg_tx,
             bg_rx,
             import_in_progress: false,
@@ -305,6 +315,7 @@ impl LumagradeApp {
             GradeNode::ColorPresence => {
                 self.node_vis.color_presence = !self.node_vis.color_presence
             }
+            GradeNode::ToneCurves => self.node_vis.curves = !self.node_vis.curves,
         }
     }
 
@@ -319,7 +330,7 @@ impl LumagradeApp {
         }
         let key = (frame.id, effective, bypass);
         if self.scope_cache_key != Some(key) {
-            let (hist, parade) = compute_scopes(
+            let (hist, parade, vscope) = compute_scopes(
                 self.scope_grid_w,
                 self.scope_grid_h,
                 &self.scope_grid,
@@ -328,6 +339,7 @@ impl LumagradeApp {
             );
             self.histogram = hist;
             self.parade = parade;
+            self.vectorscope = vscope;
             self.scope_cache_key = Some(key);
         }
     }
@@ -408,7 +420,7 @@ impl LumagradeApp {
             .and_then(|p| p.file_stem())
             .and_then(|s| s.to_str())
             .map(|stem| format!("{stem}_graded.png"))
-            .unwrap_or_else(|| "lumagrade_graded.png".to_string());
+            .unwrap_or_else(|| "kromabay_graded.png".to_string());
 
         let Some(path) = rfd::FileDialog::new()
             .set_title("Export Graded Image")
@@ -455,8 +467,8 @@ impl LumagradeApp {
     fn save_preset_dialog(&mut self) {
         let Some(path) = rfd::FileDialog::new()
             .set_title("Export Look (.json)")
-            .set_file_name("lumagrade_look.json")
-            .add_filter("Lumagrade Look (*.json)", &["json"])
+            .set_file_name("kromabay_look.json")
+            .add_filter("Kromabay Look (*.json)", &["json"])
             .save_file()
         else {
             return;
@@ -485,7 +497,7 @@ impl LumagradeApp {
     fn load_preset_dialog(&mut self) {
         let Some(path) = rfd::FileDialog::new()
             .set_title("Import Look (.json)")
-            .add_filter("Lumagrade Look (*.json)", &["json"])
+            .add_filter("Kromabay Look (*.json)", &["json"])
             .pick_file()
         else {
             return;
@@ -643,7 +655,7 @@ impl LumagradeApp {
                             ui.allocate_exact_size(Vec2::new(8.0, 16.0), Sense::hover());
                         ui.painter().circle_filled(dot_r.center(), 3.0, DR_AMBER);
                         ui.label(
-                            egui::RichText::new("Lumagrade")
+                            egui::RichText::new("Kromabay")
                                 .strong()
                                 .size(13.0)
                                 .color(DR_TEXT),
@@ -679,7 +691,7 @@ impl LumagradeApp {
                                 ui.close();
                             }
                             ui.separator();
-                            if menu_action(ui, "Quit Lumagrade", "", true) {
+                            if menu_action(ui, "Quit Kromabay", "", true) {
                                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                             }
                         });
@@ -734,7 +746,7 @@ impl LumagradeApp {
                                 self.show_shortcuts_modal = true;
                                 ui.close();
                             }
-                            if menu_action(ui, "About Lumagrade", "", true) {
+                            if menu_action(ui, "About Kromabay", "", true) {
                                 self.show_about_modal = true;
                                 ui.close();
                             }
@@ -880,6 +892,7 @@ impl LumagradeApp {
                                     ui,
                                     &[
                                         ("Parade", ScopeTab::Parade),
+                                        ("Vector", ScopeTab::Vectorscope),
                                         ("Histogram", ScopeTab::Histogram),
                                         ("Clip info", ScopeTab::ClipInfo),
                                     ],
@@ -901,6 +914,9 @@ impl LumagradeApp {
                             match self.scope_tab {
                                 ScopeTab::Parade => {
                                     draw_dr_parade(ui, &self.parade);
+                                }
+                                ScopeTab::Vectorscope => {
+                                    draw_dr_vectorscope(ui, &self.vectorscope);
                                 }
                                 ScopeTab::Histogram => {
                                     draw_dr_histogram(ui, &self.histogram);
@@ -978,6 +994,7 @@ impl LumagradeApp {
                                 &[
                                     ("Primaries", ConsoleTab::Primaries),
                                     ("Color wheels", ConsoleTab::ColorWheels),
+                                    ("Curves", ConsoleTab::Curves),
                                     ("Grade history", ConsoleTab::History),
                                 ],
                                 &mut self.console_tab,
@@ -1028,6 +1045,7 @@ impl LumagradeApp {
                         match self.console_tab {
                             ConsoleTab::Primaries => self.show_primaries_deck(ui),
                             ConsoleTab::ColorWheels => self.show_color_wheels_deck(ui),
+                            ConsoleTab::Curves => self.show_curves_deck(ui),
                             ConsoleTab::History => self.show_history_deck(ui),
                         }
                     });
@@ -1403,6 +1421,216 @@ impl LumagradeApp {
         }
     }
 
+    /// DaVinci Resolve-style Custom Tone Curves Deck (Master Y + R / G / B monotone splines).
+    fn show_curves_deck(&mut self, ui: &mut Ui) {
+        let before = self.params;
+        let mut agg = SliderResult::default();
+
+        // Top quiet header bar showing node 05 state + channel/all reset controls
+        ui.horizontal(|ui| {
+            let curves_sel = self.selected_node == GradeNode::ToneCurves;
+            ui.label(
+                egui::RichText::new("05")
+                    .monospace()
+                    .size(10.5)
+                    .color(if curves_sel { DR_AMBER } else { DR_TEXT_MUTED }),
+            );
+            ui.label(
+                egui::RichText::new("Custom tone curves")
+                    .size(11.5)
+                    .color(if curves_sel { DR_TEXT } else { DR_TEXT_SECONDARY }),
+            );
+            if !self.node_vis.curves {
+                ui.label(egui::RichText::new("Bypassed").size(10.5).color(DR_RED));
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let any_mod = self.params.has_curves_grade();
+                if dr_tool_button(
+                    ui,
+                    UiIcon::Reset,
+                    "Reset curves",
+                    ToolButtonTone::Neutral,
+                    any_mod,
+                )
+                .on_hover_text("Reset semua channel kurva (Y, R, G, B) ke linear")
+                .clicked()
+                {
+                    let mut next = self.params;
+                    next.curves = ToneCurves::linear();
+                    self.curve_drag_pt = None;
+                    self.apply_params_with_history("Reset all curves", next);
+                    self.selected_node = GradeNode::ToneCurves;
+                }
+
+                let ch_mod = !self.params.curves.channel(self.active_curve_ch).is_linear();
+                if ui
+                    .add_enabled(
+                        ch_mod,
+                        egui::Button::new(
+                            egui::RichText::new("Reset ch")
+                                .size(11.0)
+                                .color(if ch_mod { DR_TEXT_SECONDARY } else { DR_TEXT_MUTED }),
+                        )
+                        .min_size(Vec2::new(0.0, 24.0)),
+                    )
+                    .on_hover_text("Reset channel kurva yang sedang aktif")
+                    .clicked()
+                {
+                    let mut next = self.params;
+                    *next.curves.channel_mut(self.active_curve_ch) = CurveChannel::linear();
+                    self.curve_drag_pt = None;
+                    self.apply_params_with_history("Reset curve channel", next);
+                    self.selected_node = GradeNode::ToneCurves;
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+
+            // Left control bay: channel selectors & quick studio curve shapes
+            egui::Frame::NONE
+                .fill(DR_BG_WELL)
+                .stroke(Stroke::new(1.0, DR_BORDER_SUBTLE))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::same(8))
+                .show(ui, |ui| {
+                    ui.set_width(176.0);
+                    ui.spacing_mut().item_spacing.y = 6.0;
+
+                    ui.label(
+                        egui::RichText::new("Channel")
+                            .size(10.5)
+                            .color(DR_TEXT_MUTED),
+                    );
+                    let ch_specs = [
+                        (CurveChannelId::Master, "Y Master", DR_TEXT),
+                        (CurveChannelId::Red, "Red", Color32::from_rgb(235, 92, 86)),
+                        (CurveChannelId::Green, "Green", Color32::from_rgb(88, 206, 134)),
+                        (CurveChannelId::Blue, "Blue", Color32::from_rgb(96, 162, 238)),
+                    ];
+                    egui::Grid::new("dr_curve_ch_grid")
+                        .num_columns(2)
+                        .spacing([4.0, 4.0])
+                        .show(ui, |ui| {
+                            for (idx, (ch_id, lbl, tint)) in ch_specs.into_iter().enumerate() {
+                                let active = self.active_curve_ch == ch_id;
+                                let modified = !self.params.curves.channel(ch_id).is_linear();
+                                let btn_text = if modified {
+                                    format!("{lbl} *")
+                                } else {
+                                    lbl.to_string()
+                                };
+                                let btn = egui::Button::new(
+                                    egui::RichText::new(btn_text)
+                                        .size(11.0)
+                                        .color(if active { tint } else { DR_TEXT_SECONDARY }),
+                                )
+                                .fill(if active { DR_BG_CARD } else { DR_BG_PANEL })
+                                .stroke(Stroke::new(
+                                    1.0,
+                                    if active { tint } else { DR_BORDER_SUBTLE },
+                                ))
+                                .corner_radius(CornerRadius::same(4))
+                                .min_size(Vec2::new(82.0, 24.0));
+                                if ui.add(btn).clicked() {
+                                    self.active_curve_ch = ch_id;
+                                    self.curve_drag_pt = None;
+                                }
+                                if idx % 2 == 1 {
+                                    ui.end_row();
+                                }
+                            }
+                        });
+
+                    ui.add_space(2.0);
+                    ui.label(
+                        egui::RichText::new("Quick shapes")
+                            .size(10.5)
+                            .color(DR_TEXT_MUTED),
+                    );
+                    let shapes: [(&str, fn() -> CurveChannel); 4] = [
+                        ("Linear", CurveChannel::linear),
+                        ("Soft S", CurveChannel::preset_soft_s),
+                        ("Film matte", CurveChannel::preset_film_matte),
+                        ("Punch S", CurveChannel::preset_punch_s),
+                    ];
+                    egui::Grid::new("dr_curve_shape_grid")
+                        .num_columns(2)
+                        .spacing([4.0, 4.0])
+                        .show(ui, |ui| {
+                            for (idx, (name, builder)) in shapes.into_iter().enumerate() {
+                                let btn = egui::Button::new(
+                                    egui::RichText::new(name)
+                                        .size(10.5)
+                                        .color(DR_TEXT_SECONDARY),
+                                )
+                                .fill(DR_BG_PANEL)
+                                .stroke(Stroke::new(1.0, DR_BORDER_SUBTLE))
+                                .corner_radius(CornerRadius::same(4))
+                                .min_size(Vec2::new(82.0, 22.0));
+                                if ui.add(btn).clicked() {
+                                    let mut next = self.params;
+                                    *next.curves.channel_mut(self.active_curve_ch) = builder();
+                                    self.curve_drag_pt = None;
+                                    self.apply_params_with_history(
+                                        format!("Curve: {name}"),
+                                        next,
+                                    );
+                                    self.selected_node = GradeNode::ToneCurves;
+                                }
+                                if idx % 2 == 1 {
+                                    ui.end_row();
+                                }
+                            }
+                        });
+
+                    ui.add_space(2.0);
+                    ui.label(
+                        egui::RichText::new("Klik tambah · Klik kanan hapus")
+                            .size(9.5)
+                            .color(DR_TEXT_MUTED),
+                    );
+                });
+
+            // Right hero interactive spline canvas with live histogram backdrop
+            let r = draw_tone_curve_editor(
+                ui,
+                self.active_curve_ch,
+                &mut self.params.curves,
+                &mut self.curve_drag_pt,
+                &self.histogram,
+            );
+            if r.changed {
+                self.selected_node = GradeNode::ToneCurves;
+            }
+            agg.merge(r);
+        });
+
+        let ch_name = match self.active_curve_ch {
+            CurveChannelId::Master => "Master curve",
+            CurveChannelId::Red => "Red curve",
+            CurveChannelId::Green => "Green curve",
+            CurveChannelId::Blue => "Blue curve",
+        };
+        if agg.drag_started && self.drag_snapshot.is_none() {
+            self.drag_snapshot = Some(before);
+        }
+        if agg.drag_stopped {
+            if let Some(snap) = self.drag_snapshot.take()
+                && snap != self.params
+            {
+                self.commit_history(ch_name, self.params);
+            }
+        } else if agg.reset_clicked && before != self.params {
+            self.commit_history(format!("Edit {ch_name}"), self.params);
+        } else if agg.changed && self.drag_snapshot.is_none() && before != self.params {
+            self.commit_history(ch_name, self.params);
+        }
+    }
+
     fn show_history_deck(&mut self, ui: &mut Ui) {
         let mut jump_to: Option<usize> = None;
         egui::ScrollArea::vertical()
@@ -1612,7 +1840,8 @@ impl LumagradeApp {
                         let all_on = self.node_vis.white_balance
                             && self.node_vis.tone_light
                             && self.node_vis.color_wheels
-                            && self.node_vis.color_presence;
+                            && self.node_vis.color_presence
+                            && self.node_vis.curves;
                         if ui
                             .add_enabled(
                                 !all_on,
@@ -1650,6 +1879,7 @@ impl LumagradeApp {
                 if self.selected_node != prev_node {
                     self.console_tab = match self.selected_node {
                         GradeNode::ColorWheels => ConsoleTab::ColorWheels,
+                        GradeNode::ToneCurves => ConsoleTab::Curves,
                         _ => ConsoleTab::Primaries,
                     };
                 }
@@ -2023,7 +2253,7 @@ impl LumagradeApp {
         }
 
         if self.show_about_modal {
-            egui::Window::new("About Lumagrade")
+            egui::Window::new("About Kromabay")
                 .collapsible(false)
                 .resizable(false)
                 .open(&mut self.show_about_modal)
@@ -2033,7 +2263,7 @@ impl LumagradeApp {
                         .show(ui, |ui| {
                             ui.vertical_centered(|ui| {
                                 ui.label(
-                                    egui::RichText::new("Lumagrade 0.2.0")
+                                    egui::RichText::new("Kromabay 0.3.0")
                                         .strong()
                                         .size(16.0)
                                         .color(DR_TEXT),
@@ -2301,7 +2531,7 @@ fn info_row(ui: &mut Ui, key: &str, val: &str, mono_value: bool) {
     ui.end_row();
 }
 
-impl eframe::App for LumagradeApp {
+impl eframe::App for KromabayApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.poll_background_events();
 

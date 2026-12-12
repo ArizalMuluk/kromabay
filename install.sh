@@ -2,18 +2,18 @@
 set -euo pipefail
 
 # ==============================================================================
-# Lumagrade Linux Installer
-# Installs the `lumagrade` binary, application icons, and Desktop Menu entry.
+# Kromabay Linux Installer
+# Installs the `kromabay` binary, application icons, and Desktop Menu entry.
 #
 # Install latest release from GitHub:
-#   curl -fsSL https://raw.githubusercontent.com/ArizalMuluk/lumagrade/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/ArizalMuluk/kromabay/main/install.sh | bash
 #
 # Or build and install from a local clone (requires Rust/Cargo):
 #   ./install.sh --from-source
 # ==============================================================================
 
-REPO="${LUMAGRADE_REPO:-ArizalMuluk/lumagrade}"
-VERSION="${LUMAGRADE_VERSION:-latest}"
+REPO="${KROMABAY_REPO:-ArizalMuluk/kromabay}"
+VERSION="${KROMABAY_VERSION:-latest}"
 FROM_SOURCE=0
 
 while [[ $# -gt 0 ]]; do
@@ -53,17 +53,17 @@ mkdir -p "$BIN_DIR" "$APP_DIR" \
 
 install_desktop_and_icons() {
     local src_root="$1"
-    local bin_path="$BIN_DIR/lumagrade"
+    local bin_path="$BIN_DIR/kromabay"
 
-    cp "$src_root/assets/icons/lumagrade_128.png" "$ICON_BASE/128x128/apps/lumagrade.png"
-    cp "$src_root/assets/icons/lumagrade_256.png" "$ICON_BASE/256x256/apps/lumagrade.png"
-    cp "$src_root/assets/icons/lumagrade.png" "$ICON_BASE/512x512/apps/lumagrade.png"
+    cp "$src_root/assets/icons/kromabay_128.png" "$ICON_BASE/128x128/apps/kromabay.png"
+    cp "$src_root/assets/icons/kromabay_256.png" "$ICON_BASE/256x256/apps/kromabay.png"
+    cp "$src_root/assets/icons/kromabay.png" "$ICON_BASE/512x512/apps/kromabay.png"
 
     # Use absolute binary path so desktop launchers work regardless of shell PATH
-    sed "s|^Exec=lumagrade|Exec=\"$bin_path\"|" \
-        "$src_root/packaging/linux/lumagrade.desktop" \
-        > "$APP_DIR/lumagrade.desktop"
-    chmod 644 "$APP_DIR/lumagrade.desktop"
+    sed "s|^Exec=kromabay|Exec=\"$bin_path\"|" \
+        "$src_root/packaging/linux/kromabay.desktop" \
+        > "$APP_DIR/kromabay.desktop"
+    chmod 644 "$APP_DIR/kromabay.desktop"
 
     if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
@@ -75,17 +75,17 @@ install_desktop_and_icons() {
 
 if [[ "$FROM_SOURCE" -eq 1 ]]; then
     if [[ ! -f "Cargo.toml" ]]; then
-        echo "Error: --from-source must be run from the root of the Lumagrade repository." >&2
+        echo "Error: --from-source must be run from the root of the Kromabay repository." >&2
         exit 1
     fi
-    echo "==> Building Lumagrade (release) from source..."
+    echo "==> Building Kromabay (release) from source..."
     cargo build --release
-    install -m 755 "target/release/lumagrade" "$BIN_DIR/lumagrade"
+    install -m 755 "target/release/kromabay" "$BIN_DIR/kromabay"
     install_desktop_and_icons "."
 else
     ARCH="$(uname -m)"
     case "$ARCH" in
-        x86_64|amd64) ASSET="lumagrade-linux-x86_64.tar.gz" ;;
+        x86_64|amd64) ASSET="kromabay-linux-x86_64.tar.gz" ;;
         *)
             echo "No prebuilt binary for architecture $ARCH yet. Run with --from-source." >&2
             exit 1
@@ -101,23 +101,23 @@ else
     TMP_DIR="$(mktemp -d)"
     trap 'rm -rf "$TMP_DIR"' EXIT
 
-    echo "==> Downloading Lumagrade from $URL ..."
+    echo "==> Downloading Kromabay from $URL ..."
     curl -fsSL "$URL" -o "$TMP_DIR/$ASSET"
     tar -xzf "$TMP_DIR/$ASSET" -C "$TMP_DIR"
 
-    install -m 755 "$TMP_DIR/lumagrade" "$BIN_DIR/lumagrade"
+    install -m 755 "$TMP_DIR/kromabay" "$BIN_DIR/kromabay"
     install_desktop_and_icons "$TMP_DIR"
 fi
 
 echo ""
-echo "Lumagrade installed successfully."
-echo "  Binary  : $BIN_DIR/lumagrade"
-echo "  Launcher: $APP_DIR/lumagrade.desktop"
+echo "Kromabay installed successfully."
+echo "  Binary  : $BIN_DIR/kromabay"
+echo "  Launcher: $APP_DIR/kromabay.desktop"
 echo ""
-echo "Launch Lumagrade from your Application Menu or run 'lumagrade' in a terminal."
+echo "Launch Kromabay from your Application Menu or run 'kromabay' in a terminal."
 
 if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
     echo ""
-    echo "Note: Add this line to ~/.bashrc or ~/.zshrc to run 'lumagrade' from any terminal:"
+    echo "Note: Add this line to ~/.bashrc or ~/.zshrc to run 'kromabay' from any terminal:"
     echo "  export PATH=\"\$HOME/.local/bin:\$PATH\""
 fi

@@ -1,6 +1,32 @@
-# Log Update Fitur - Lumagrade
+# Log Update Fitur - Kromabay
 
-Catatan resmi perkembangan fitur **Lumagrade** (Linux & Windows GPU-Accelerated Color Grading Studio). Dokumen ini diperbarui setiap kali fitur baru ditambahkan atau antarmuka disempurnakan.
+Catatan resmi perkembangan fitur **Kromabay** (Linux & Windows GPU-Accelerated Color Grading Studio). Dokumen ini diperbarui setiap kali fitur baru ditambahkan atau antarmuka disempurnakan.
+
+---
+
+## [0.3.0] - Custom Tone Curves (Y / R / G / B) & Live Vectorscope
+
+### Rebrand Proyek
+- Mengganti nama proyek, binary, paket Cargo, installer, dan identitas aplikasi menjadi **Kromabay** (`kromabay`) agar unik dan bebas bentrok merek di ekosistem color grading.
+
+### Engine Color Grading 16-bit GPU & CPU
+- **Custom Tone Curves 4-Channel (`Y Master`, `Red`, `Green`, `Blue`)**:
+  - Menambahkan `CurveChannel` (spline kubik Hermite monoton Fritsch-Carlson hingga 12 titik kontrol tanpa *overshoot*, stack-allocated & kompatibel mundur dengan preset JSON lama via `#[serde(default)]`) dan `ToneCurves` ke `GradeParams`.
+  - Evaluasi GPU WGSL (`src/gpu/shader.wgsl`) menggunakan 1D LUT 256-entri 32-bit float (`curve_lut: array<vec4<f32>, 256>`, `FLAG_CURVES`) dengan interpolasi linear yang identik dengan referensi CPU (`apply_grade_cpu`), diverifikasi penuh oleh unit test GPU headless (`wgsl_gpu_pipeline_matches_cpu_reference`).
+- **Preset Film Baru (`Kodak 2383 Matte`)**:
+  - Menambahkan preset sinematik **`Kodak 2383 Matte`** di Gallery yang menggabungkan film-matte Tone Curves (Y/R/B) dengan Color Wheels.
+- **Headless GPU Batch CLI (`kromabay batch`)**:
+  - Menambahkan `HeadlessGpuGrader` (`src/gpu/mod.rs`) dan subcommand `kromabay batch --input <file|dir> --output <dir> --preset <preset.json|name> [--format jpg|png]` untuk color grading massal resolusi penuh langsung di GPU WGSL 16-bit tanpa membuka jendela GUI (dengan fallback CPU otomatis).
+- **Engine Live Vectorscope BT.709**:
+  - Menambahkan `VectorscopeData` dan proyeksi `srgb_to_bt709_uv` di `compute_scopes` yang menghitung Histogram, RGB Parade, dan Vectorscope secara bersamaan dalam satu pass cepat.
+
+### Antarmuka Color Page & Scopes
+- **Tab `Curves` di Lower Console**:
+  - Editor kurva interaktif dengan siluet Histogram live di belakang grid 4x4, garis *ghost* channel lain yang aktif, klik untuk tambah titik, drag (`Shift + drag` presisi halus 0.25x), klik kanan / double-click untuk hapus atau reset titik ujung, indikator koordinat monospace `In -> Out`, 4 bentuk cepat (`Linear`, `Soft S`, `Film matte`, `Punch S`), serta tombol `Reset ch` dan `Reset curves`.
+- **Tab `Vector` (BT.709 Vectorscope) di Panel Scopes**:
+  - Vectorscope melingkar terkalibrasi (ring 100%, 75%, 25%), **Skin Tone Line** (garis I 123 derajat), 6 kotak target SMPTE 75% (`R`, `Mg`, `B`, `Cy`, `G`, `Yl`), dan phosphor scatter berwarna real-time.
+- **Serial Node Graph 5-Node**:
+  - Memperluas rantai node serial menjadi `01 White balance -> 02 Tone & light -> 03 Color wheels -> 04 Color & presence -> 05 Tone curves` lengkap dengan bypass GPU independen (`Ctrl+D` atau klik badge `05`) dan perpindahan tab otomatis saat node diklik.
 
 ---
 
@@ -38,7 +64,7 @@ Catatan resmi perkembangan fitur **Lumagrade** (Linux & Windows GPU-Accelerated 
   - Indikator spinner ringan di status bar dan status `Exporting...` pada tombol Export selama proses berjalan.
 
 ### Pembersihan Copy & Title
-- Menghapus seluruh em-dash pada title window utama (`Lumagrade`), judul dialog native (`Import Media`, `Export Graded Image`), dan teks status.
+- Menghapus seluruh em-dash pada title window utama (`Kromabay`), judul dialog native (`Import Media`, `Export Graded Image`), dan teks status.
 
 ---
 
@@ -55,7 +81,7 @@ Catatan resmi perkembangan fitur **Lumagrade** (Linux & Windows GPU-Accelerated 
 - **Tipografi, Copy & Detail Instrumen Kalibrasi**:
   - Mengubah seluruh header panel, tab, badge, dan status dari ALL-CAPS ke **sentence case** yang tenang dan ringkas tanpa titik akhir.
   - Merapikan menu dropdown (`menu_action` / `menu_toggle`) dengan shortcut monospace rata kanan, menambahkan keycap chip pada modal **Keyboard shortcuts**, serta menggunakan font monospace untuk seluruh angka slider, pembacaan piksel, dan info clip.
-  - Menambahkan **penanda titik nol (`0`) presisi 1px** pada track slider Primaries sebagai detail kalibrasi khas Lumagrade.
+  - Menambahkan **penanda titik nol (`0`) presisi 1px** pada track slider Primaries sebagai detail kalibrasi khas Kromabay.
 
 ---
 
@@ -96,13 +122,13 @@ Catatan resmi perkembangan fitur **Lumagrade** (Linux & Windows GPU-Accelerated 
   - Koleksi bawaan *Looks* siap pakai, serta **Import / Export Look (`.json`)**.
 - **Workspace & Navigasi**:
   - Top bar menu lengkap (`File`, `Edit`, `Color`, `Workspace`, `Help`), toggle panel (`Gallery`, `Nodes`, `Scopes`), serta Bottom Page Switcher Dock (`Media | Color | Deliver`).
-  - Modal **Keyboard shortcutsshortcuts** dan **About Lumagrade**.
+  - Modal **Keyboard shortcuts** dan **About Kromabay**.
 
 ### Branding, Ikon & Distribusi GitHub (Linux & Windows)
-- **Identitas & Ikon Resmi Lumagrade**:
+- **Identitas & Ikon Resmi Kromabay**:
   - Ikon prisma spektrum kustom dalam format PNG transparan (`512px`, `256px`, `128px`) dan multi-size Windows `.ico` yang tertanam langsung ke binary via `build.rs` & window icon.
 - **Installer Sekali Perintah dari GitHub & Launcher Ikon**:
-  - Linux: `install.sh` / `uninstall.sh` + desktop entry (`lumagrade.desktop`) sehingga muncul di menu aplikasi dan bisa dijalankan dari ikon.
+  - Linux: `install.sh` / `uninstall.sh` + desktop entry (`kromabay.desktop`) sehingga muncul di menu aplikasi dan bisa dijalankan dari ikon.
   - Windows: `install.ps1` / `uninstall.ps1` dengan instalasi shortcut Start Menu & Desktop otomatis.
 - **GitHub Actions CI/CD**:
   - `ci.yml` untuk validasi build & test lintas platform (Linux & Windows).

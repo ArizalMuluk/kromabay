@@ -1,14 +1,14 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=Lumagrade
+Name=Kromabay
 GenericName=Color Grading Studio
 Comment=GPU-accelerated color grading studio built with Rust and wgpu
-Exec=lumagrade %F
-Icon=lumagrade
+Exec=kromabay %F
+Icon=kromabay
 Terminal=false
 Categories=Graphics;Photography;2DGraphics;AudioVideo;
 MimeType=image/png;image/jpeg;image/tiff;image/webp;image/bmp;
 StartupNotify=true
-StartupWMClass=lumagrade
+StartupWMClass=kromabay
 Keywords=color;grading;photo;lut;image;editor;rust;

@@ -4,8 +4,9 @@ use egui::{
 };
 
 use crate::grading::{
-    ColorWheel, GradeParams, HistogramData, LayerVisibility, ParadeData, apply_grade_cpu,
-    hsv_to_rgb, wheel_xy_to_rgb_delta,
+    ColorWheel, CurveChannelId, GradeParams, HistogramData, LayerVisibility, ParadeData,
+    ToneCurves, VectorscopeData, apply_grade_cpu, hsv_to_rgb, srgb_to_bt709_uv,
+    wheel_xy_to_rgb_delta,
 };
 
 // Neutral Graphite Dark palette for color-accurate DI grading suites (zero color cast)
@@ -606,13 +607,14 @@ pub fn dr_tab_strip<T: Copy + PartialEq>(ui: &mut Ui, tabs: &[(&str, T)], active
     });
 }
 
-/// Identifies the 4 interactive serial nodes in the DaVinci Resolve Node Graph.
+/// Identifies the 5 interactive serial nodes in the DaVinci Resolve Node Graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GradeNode {
     WhiteBalance,
     ToneLight,
     ColorWheels,
     ColorPresence,
+    ToneCurves,
 }
 
 /// Renders an interactive DaVinci Resolve Serial Node Graph:
@@ -660,13 +662,14 @@ pub fn draw_dr_node_graph(
         || params.blacks.abs() > 1e-4;
     let wheel_mod = params.has_wheel_grade();
     let col_mod = params.vibrance.abs() > 1e-4 || params.saturation.abs() > 1e-4;
+    let curve_mod = params.has_curves_grade();
 
     let center_x = rect.center().x;
     let node_w = (rect.width() - 40.0).clamp(156.0, 212.0);
-    let node_h = 46.0;
-    let gap_y = 14.0;
-    let total_h = 4.0 * node_h + 3.0 * gap_y;
-    let start_y = (rect.center().y - total_h * 0.5).max(rect.top() + 26.0);
+    let node_h = 40.0;
+    let gap_y = 11.0;
+    let total_h = 5.0 * node_h + 4.0 * gap_y;
+    let start_y = (rect.center().y - total_h * 0.5).max(rect.top() + 24.0);
 
     let node_specs = [
         (
@@ -701,9 +704,17 @@ pub fn draw_dr_node_graph(
             col_mod,
             vis.color_presence,
         ),
+        (
+            GradeNode::ToneCurves,
+            "05",
+            "Tone curves",
+            "Y / R / G / B",
+            curve_mod,
+            vis.curves,
+        ),
     ];
 
-    let node_rects: Vec<Rect> = (0..4)
+    let node_rects: Vec<Rect> = (0..5)
         .map(|i| {
             let y = start_y + i as f32 * (node_h + gap_y);
             Rect::from_min_size(
@@ -715,8 +726,8 @@ pub fn draw_dr_node_graph(
 
     // Restrained signal wire (subtle green-tinted instrument trace)
     let wire_col = Color32::from_rgba_unmultiplied(76, 195, 138, 130);
-    let in_y = (start_y - 14.0).max(rect.top() + 10.0);
-    painter.circle_filled(Pos2::new(center_x, in_y), 2.8, DR_GREEN);
+    let in_y = (start_y - 13.0).max(rect.top() + 9.0);
+    painter.circle_filled(Pos2::new(center_x, in_y), 2.6, DR_GREEN);
     painter.text(
         Pos2::new(center_x + 12.0, in_y),
         egui::Align2::LEFT_CENTER,
@@ -732,31 +743,31 @@ pub fn draw_dr_node_graph(
         Stroke::new(1.5, wire_col),
     );
 
-    for i in 0..3 {
+    for i in 0..4 {
         let p0 = Pos2::new(center_x, node_rects[i].bottom());
         let p1 = Pos2::new(center_x, node_rects[i + 1].top());
         painter.line_segment([p0, p1], Stroke::new(1.5, wire_col));
         let mid_y = 0.5 * (p0.y + p1.y);
         painter.line_segment(
             [
-                Pos2::new(center_x - 2.8, mid_y - 2.4),
-                Pos2::new(center_x, mid_y + 1.4),
+                Pos2::new(center_x - 2.6, mid_y - 2.2),
+                Pos2::new(center_x, mid_y + 1.2),
             ],
             Stroke::new(1.4, wire_col),
         );
         painter.line_segment(
             [
-                Pos2::new(center_x + 2.8, mid_y - 2.4),
-                Pos2::new(center_x, mid_y + 1.4),
+                Pos2::new(center_x + 2.6, mid_y - 2.2),
+                Pos2::new(center_x, mid_y + 1.2),
             ],
             Stroke::new(1.4, wire_col),
         );
     }
 
-    let out_y = (node_rects[3].bottom() + 14.0).min(rect.bottom() - 10.0);
+    let out_y = (node_rects[4].bottom() + 13.0).min(rect.bottom() - 9.0);
     painter.line_segment(
         [
-            Pos2::new(center_x, node_rects[3].bottom()),
+            Pos2::new(center_x, node_rects[4].bottom()),
             Pos2::new(center_x, out_y - 3.0),
         ],
         Stroke::new(1.5, wire_col),
@@ -796,6 +807,7 @@ pub fn draw_dr_node_graph(
                 GradeNode::ToneLight => vis.tone_light = !vis.tone_light,
                 GradeNode::ColorWheels => vis.color_wheels = !vis.color_wheels,
                 GradeNode::ColorPresence => vis.color_presence = !vis.color_presence,
+                GradeNode::ToneCurves => vis.curves = !vis.curves,
             }
         } else if body_resp.clicked() {
             *selected = node_id;
@@ -806,6 +818,7 @@ pub fn draw_dr_node_graph(
             GradeNode::ToneLight => vis.tone_light,
             GradeNode::ColorWheels => vis.color_wheels,
             GradeNode::ColorPresence => vis.color_presence,
+            GradeNode::ToneCurves => vis.curves,
         };
         let _ = enabled;
 
@@ -882,14 +895,14 @@ pub fn draw_dr_node_graph(
 
         let tx = nrect.left() + 38.0;
         painter.text(
-            Pos2::new(tx, nrect.top() + 15.0),
+            Pos2::new(tx, nrect.top() + 13.5),
             egui::Align2::LEFT_CENTER,
             title,
             FontId::proportional(11.5),
             if enabled_now { DR_TEXT } else { DR_TEXT_MUTED },
         );
         painter.text(
-            Pos2::new(tx, nrect.top() + 31.0),
+            Pos2::new(tx, nrect.top() + 28.0),
             egui::Align2::LEFT_CENTER,
             if !enabled_now {
                 "Bypassed"
@@ -1267,6 +1280,381 @@ pub fn draw_color_wheel(ui: &mut Ui, title: &str, wheel: &mut ColorWheel) -> Sli
         });
 
     res
+}
+
+/// Interactive DaVinci Resolve-style Custom Tone Curve editor (Master Y + R / G / B monotone spline).
+/// Displays live histogram backdrop, ghost outlines for other modified channels, click-to-add,
+/// drag (`Shift` = fine 0.25x precision), and right-click / double-click to remove or reset points.
+pub fn draw_tone_curve_editor(
+    ui: &mut Ui,
+    active_ch: CurveChannelId,
+    curves: &mut ToneCurves,
+    dragging_pt: &mut Option<usize>,
+    hist: &HistogramData,
+) -> SliderResult {
+    let mut res = SliderResult::default();
+    let avail = ui.available_size();
+    let w = avail.x.max(220.0);
+    let h = avail.y.clamp(160.0, 212.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click_and_drag());
+    let painter = ui.painter_at(rect);
+
+    painter.rect_filled(rect, CornerRadius::same(6), DR_BG_VIEWER);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(6),
+        Stroke::new(1.0, DR_BORDER_SUBTLE),
+        StrokeKind::Inside,
+    );
+
+    let plot = rect.shrink2(Vec2::new(12.0, 10.0));
+    if !plot.is_positive() {
+        return res;
+    }
+
+    let to_screen = |x: f32, y: f32| -> Pos2 {
+        Pos2::new(
+            plot.left() + x.clamp(0.0, 1.0) * plot.width(),
+            plot.bottom() - y.clamp(0.0, 1.0) * plot.height(),
+        )
+    };
+    let from_screen = |pos: Pos2| -> (f32, f32) {
+        let x = ((pos.x - plot.left()) / plot.width().max(1.0)).clamp(0.0, 1.0);
+        let y = ((plot.bottom() - pos.y) / plot.height().max(1.0)).clamp(0.0, 1.0);
+        (x, y)
+    };
+
+    // Subtle live histogram silhouette behind the curve grid
+    let (hist_bins, hist_tint) = match active_ch {
+        CurveChannelId::Master => (&hist.luma, (220u8, 220u8, 226u8)),
+        CurveChannelId::Red => (&hist.r, (232u8, 86u8, 82u8)),
+        CurveChannelId::Green => (&hist.g, (82u8, 198u8, 128u8)),
+        CurveChannelId::Blue => (&hist.b, (88u8, 152u8, 232u8)),
+    };
+    let hist_fill = Color32::from_rgba_unmultiplied(hist_tint.0, hist_tint.1, hist_tint.2, 28);
+    let max_c = hist.max_count.max(1) as f32;
+    let bin_w = plot.width() / 64.0;
+    for b in 0..64 {
+        let mut acc = 0u32;
+        for k in 0..4 {
+            acc = acc.max(hist_bins[b * 4 + k]);
+        }
+        let norm = (acc as f32 / max_c).clamp(0.0, 1.0).powf(0.65);
+        if norm > 0.01 {
+            let bh = norm * plot.height() * 0.88;
+            let bx = plot.left() + b as f32 * bin_w;
+            painter.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(bx, plot.bottom() - bh),
+                    Pos2::new(bx + bin_w + 0.5, plot.bottom()),
+                ),
+                CornerRadius::ZERO,
+                hist_fill,
+            );
+        }
+    }
+
+    // 4x4 calibrated 25% grid + subtle identity diagonal
+    let grid_col = Color32::from_rgba_unmultiplied(237, 237, 237, 18);
+    for i in 1..4 {
+        let f = i as f32 * 0.25;
+        let gx = plot.left() + f * plot.width();
+        let gy = plot.top() + f * plot.height();
+        painter.line_segment([Pos2::new(gx, plot.top()), Pos2::new(gx, plot.bottom())], Stroke::new(1.0, grid_col));
+        painter.line_segment([Pos2::new(plot.left(), gy), Pos2::new(plot.right(), gy)], Stroke::new(1.0, grid_col));
+    }
+    painter.rect_stroke(plot, CornerRadius::ZERO, Stroke::new(1.0, Color32::from_rgba_unmultiplied(237, 237, 237, 24)), StrokeKind::Inside);
+    painter.line_segment(
+        [to_screen(0.0, 0.0), to_screen(1.0, 1.0)],
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(237, 237, 237, 28)),
+    );
+
+    let ch_color = |id: CurveChannelId| -> Color32 {
+        match id {
+            CurveChannelId::Master => DR_TEXT,
+            CurveChannelId::Red => Color32::from_rgb(235, 92, 86),
+            CurveChannelId::Green => Color32::from_rgb(88, 206, 134),
+            CurveChannelId::Blue => Color32::from_rgb(96, 162, 238),
+        }
+    };
+
+    // Ghost splines for other modified channels
+    for id in [
+        CurveChannelId::Master,
+        CurveChannelId::Red,
+        CurveChannelId::Green,
+        CurveChannelId::Blue,
+    ] {
+        if id == active_ch {
+            continue;
+        }
+        let ch = curves.channel(id);
+        if ch.is_linear() {
+            continue;
+        }
+        let c = ch_color(id);
+        let ghost = Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 68);
+        let mut pts = Vec::with_capacity(65);
+        for i in 0..=64 {
+            let x = i as f32 / 64.0;
+            pts.push(to_screen(x, ch.evaluate(x)));
+        }
+        painter.add(egui::Shape::line(pts, Stroke::new(1.2, ghost)));
+    }
+
+    // Interaction on the active channel
+    let active = curves.channel_mut(active_ch);
+    let pointer_pos = ui.input(|i| i.pointer.interact_pos());
+
+    let find_near_pt = |ch: &crate::grading::CurveChannel, pos: Pos2, radius: f32| -> Option<usize> {
+        let mut best: Option<(usize, f32)> = None;
+        for (idx, &[px, py]) in ch.points().iter().enumerate() {
+            let d = to_screen(px, py).distance(pos);
+            if d <= radius && best.is_none_or(|(_, bd)| d < bd) {
+                best = Some((idx, d));
+            }
+        }
+        best.map(|(i, _)| i)
+    };
+
+    if resp.drag_started() {
+        if let Some(pos) = pointer_pos {
+            if let Some(idx) = find_near_pt(active, pos, 13.0) {
+                *dragging_pt = Some(idx);
+                res.drag_started = true;
+            } else if plot.expand(6.0).contains(pos) {
+                let (cx, cy) = from_screen(pos);
+                if let Some(new_idx) = active.add_point(cx, cy) {
+                    *dragging_pt = Some(new_idx);
+                    res.drag_started = true;
+                    res.changed = true;
+                }
+            }
+        }
+    }
+
+    if resp.dragged() {
+        if let Some(idx) = *dragging_pt {
+            let fine = ui.input(|i| i.modifiers.shift);
+            if fine {
+                let delta = resp.drag_delta();
+                if delta != Vec2::ZERO && idx < active.points().len() {
+                    let cur = active.points()[idx];
+                    let nx = cur[0] + (delta.x / plot.width().max(1.0)) * 0.25;
+                    let ny = cur[1] - (delta.y / plot.height().max(1.0)) * 0.25;
+                    active.move_point(idx, nx, ny);
+                    res.changed = true;
+                }
+            } else if let Some(pos) = pointer_pos {
+                let (cx, cy) = from_screen(pos);
+                let prev = active.points().get(idx).copied();
+                active.move_point(idx, cx, cy);
+                if active.points().get(idx).copied() != prev {
+                    res.changed = true;
+                }
+            }
+        }
+    }
+
+    if resp.drag_stopped() && dragging_pt.take().is_some() {
+        res.drag_stopped = true;
+    }
+
+    // Single click on empty curve adds a point cleanly without requiring drag
+    if resp.clicked() && dragging_pt.is_none() {
+        if let Some(pos) = pointer_pos {
+            if find_near_pt(active, pos, 13.0).is_none() && plot.expand(4.0).contains(pos) {
+                let (cx, cy) = from_screen(pos);
+                if active.add_point(cx, cy).is_some() {
+                    res.changed = true;
+                }
+            }
+        }
+    }
+
+    // Right-click or double-click removes interior point (or resets endpoint)
+    if resp.secondary_clicked() || resp.double_clicked() {
+        if let Some(pos) = pointer_pos {
+            if let Some(idx) = find_near_pt(active, pos, 14.0) {
+                let n = active.points().len();
+                if idx == 0 {
+                    if active.points()[0][1].abs() > 1e-4 {
+                        active.move_point(0, 0.0, 0.0);
+                        res.changed = true;
+                        res.reset_clicked = true;
+                    }
+                } else if idx == n - 1 {
+                    if (active.points()[idx][1] - 1.0).abs() > 1e-4 {
+                        active.move_point(idx, 1.0, 1.0);
+                        res.changed = true;
+                        res.reset_clicked = true;
+                    }
+                } else if active.remove_point(idx) {
+                    *dragging_pt = None;
+                    res.changed = true;
+                    res.reset_clicked = true;
+                }
+            }
+        }
+    }
+
+    // Paint active spline curve (80 smooth segments)
+    let active_col = ch_color(active_ch);
+    let mut curve_pts = Vec::with_capacity(81);
+    for i in 0..=80 {
+        let x = i as f32 / 80.0;
+        curve_pts.push(to_screen(x, active.evaluate(x)));
+    }
+    painter.add(egui::Shape::line(curve_pts, Stroke::new(2.0, active_col)));
+
+    // Paint control points + active coordinate readout
+    let hovered_idx = if dragging_pt.is_some() {
+        *dragging_pt
+    } else if resp.hovered() {
+        pointer_pos.and_then(|pos| find_near_pt(active, pos, 12.0))
+    } else {
+        None
+    };
+
+    for (idx, &[px, py]) in active.points().iter().enumerate() {
+        let sp = to_screen(px, py);
+        let is_hot = hovered_idx == Some(idx);
+        let r = if is_hot { 5.2 } else { 4.2 };
+        painter.circle_filled(sp, r, DR_BG_VIEWER);
+        painter.circle_stroke(
+            sp,
+            r,
+            Stroke::new(1.6, if is_hot { DR_AMBER } else { active_col }),
+        );
+    }
+
+    if let Some(idx) = hovered_idx {
+        if let Some(&[px, py]) = active.points().get(idx) {
+            let badge_pos = Pos2::new(plot.left() + 6.0, plot.top() + 6.0);
+            painter.text(
+                badge_pos,
+                egui::Align2::LEFT_TOP,
+                format!("In {:3.0}% -> Out {:3.0}%", px * 100.0, py * 100.0),
+                FontId::monospace(10.0),
+                DR_AMBER,
+            );
+        }
+    }
+
+    resp.on_hover_text(
+        "Klik untuk tambah titik · Drag untuk ubah (Shift = halus) · Klik kanan / double-click untuk hapus",
+    );
+
+    res
+}
+
+/// Live DaVinci Resolve **BT.709 Vectorscope** with Skin Tone I-line and 6 SMPTE 75% color targets.
+pub fn draw_dr_vectorscope(ui: &mut Ui, vs: &VectorscopeData) {
+    let avail = ui.available_size();
+    let w = avail.x.max(192.0);
+    let h = avail.y.clamp(140.0, 224.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    let painter = ui.painter_at(rect);
+
+    painter.rect_filled(rect, CornerRadius::same(6), DR_BG_VIEWER);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(6),
+        Stroke::new(1.0, DR_BORDER_SUBTLE),
+        StrokeKind::Inside,
+    );
+
+    let center = rect.center();
+    let radius = (rect.width().min(rect.height()) * 0.5 - 12.0).max(40.0);
+
+    // Calibrated graticule rings (100% outer, 75% broadcast safe, 25% inner) + crosshair
+    let graticule = Color32::from_rgba_unmultiplied(237, 237, 237, 26);
+    let graticule_dim = Color32::from_rgba_unmultiplied(237, 237, 237, 15);
+    painter.circle_stroke(center, radius, Stroke::new(1.0, graticule));
+    painter.circle_stroke(center, radius * 0.75, Stroke::new(1.0, graticule_dim));
+    painter.circle_stroke(center, radius * 0.25, Stroke::new(1.0, graticule_dim));
+    painter.line_segment(
+        [Pos2::new(center.x - radius, center.y), Pos2::new(center.x + radius, center.y)],
+        Stroke::new(1.0, graticule_dim),
+    );
+    painter.line_segment(
+        [Pos2::new(center.x, center.y - radius), Pos2::new(center.x, center.y + radius)],
+        Stroke::new(1.0, graticule_dim),
+    );
+
+    // Skin Tone Indicator Line (BT.709 / NTSC I-line at ~123 deg in Cb/Cr space)
+    let skin_angle = 123.0_f32.to_radians();
+    let skin_end = Pos2::new(
+        center.x + radius * skin_angle.cos(),
+        center.y - radius * skin_angle.sin(),
+    );
+    painter.line_segment(
+        [center, skin_end],
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(232, 150, 58, 95)),
+    );
+
+    // 6 calibrated SMPTE 75% color target boxes (exact BT.709 Cb/Cr vectors)
+    let targets: [(&str, [f32; 3], Color32); 6] = [
+        ("R", [1.0, 0.0, 0.0], Color32::from_rgb(228, 86, 82)),
+        ("Mg", [1.0, 0.0, 1.0], Color32::from_rgb(214, 98, 214)),
+        ("B", [0.0, 0.0, 1.0], Color32::from_rgb(86, 146, 236)),
+        ("Cy", [0.0, 1.0, 1.0], Color32::from_rgb(82, 206, 218)),
+        ("G", [0.0, 1.0, 0.0], Color32::from_rgb(86, 204, 126)),
+        ("Yl", [1.0, 1.0, 0.0], Color32::from_rgb(228, 204, 82)),
+    ];
+    for (tag, rgb, col) in targets {
+        let uv = srgb_to_bt709_uv(rgb);
+        let tp = Pos2::new(
+            center.x + uv[0] * 0.75 * radius,
+            center.y - uv[1] * 0.75 * radius,
+        );
+        let box_rect = Rect::from_center_size(tp, Vec2::splat(7.0));
+        let box_col = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 150);
+        painter.rect_stroke(box_rect, CornerRadius::same(1), Stroke::new(1.0, box_col), StrokeKind::Inside);
+        let lbl_pos = Pos2::new(
+            center.x + uv[0] * 0.91 * radius,
+            center.y - uv[1] * 0.91 * radius,
+        );
+        painter.text(
+            lbl_pos,
+            egui::Align2::CENTER_CENTER,
+            tag,
+            FontId::monospace(8.5),
+            Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 185),
+        );
+    }
+
+    // Colorized phosphor scatter trace
+    let size = vs.size.max(1);
+    let max_d = vs.max_density.max(1) as f32;
+    let dot_r = (radius * 2.0 / size as f32).clamp(1.2, 2.6) * 0.65;
+    for vy in 0..size {
+        let v = 1.0 - (vy as f32 / (size - 1) as f32) * 2.0;
+        let row = vy * size;
+        for vx in 0..size {
+            let count = vs.bins[row + vx];
+            if count == 0 {
+                continue;
+            }
+            let u = (vx as f32 / (size - 1) as f32) * 2.0 - 1.0;
+            if u * u + v * v > 1.02 {
+                continue;
+            }
+            let norm = (count as f32 / max_d).clamp(0.0, 1.0).powf(0.45);
+            let alpha = (36.0 + norm * 214.0).clamp(28.0, 250.0) as u8;
+
+            // BT.709 YCbCr -> subtle phosphor RGB tint at mid luminance
+            let cb = u * 0.5;
+            let cr = v * 0.5;
+            let y_mid = 0.68;
+            let r = ((y_mid + 1.5748 * cr).clamp(0.15, 1.0) * 255.0) as u8;
+            let g = ((y_mid - 0.1873 * cb - 0.4681 * cr).clamp(0.15, 1.0) * 255.0) as u8;
+            let b = ((y_mid + 1.8556 * cb).clamp(0.15, 1.0) * 255.0) as u8;
+
+            let sp = Pos2::new(center.x + u * radius, center.y - v * radius);
+            painter.circle_filled(sp, dot_r, Color32::from_rgba_unmultiplied(r, g, b, alpha));
+        }
+    }
 }
 
 /// Live DaVinci Resolve **RGB Parade** waveform scope (10-bit 0..1023 calibrated graticule).

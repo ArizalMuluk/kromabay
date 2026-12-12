@@ -1,8 +1,8 @@
 $ErrorActionPreference = "Stop"
 
-$InstallDir = Join-Path $env:LOCALAPPDATA "Lumagrade"
-$StartMenuShortcut = Join-Path (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs") "Lumagrade.lnk"
-$DesktopShortcut = Join-Path ([Environment]::GetFolderPath("Desktop")) "Lumagrade.lnk"
+$InstallDir = Join-Path $env:LOCALAPPDATA "Kromabay"
+$StartMenuShortcut = Join-Path (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs") "Kromabay.lnk"
+$DesktopShortcut = Join-Path ([Environment]::GetFolderPath("Desktop")) "Kromabay.lnk"
 
 if (Test-Path $StartMenuShortcut) { Remove-Item $StartMenuShortcut -Force }
 if (Test-Path $DesktopShortcut) { Remove-Item $DesktopShortcut -Force }
@@ -14,4 +14,4 @@ if ($UserPath) {
     [Environment]::SetEnvironmentVariable("Path", $Filtered, "User")
 }
 
-Write-Host "Lumagrade has been removed from your system." -ForegroundColor Green
+Write-Host "Kromabay has been removed from your system." -ForegroundColor Green

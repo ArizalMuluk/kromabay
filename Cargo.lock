@@ -1829,6 +1829,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
+name = "kromabay"
+version = "0.3.0"
+dependencies = [
+ "bytemuck",
+ "eframe",
+ "egui",
+ "env_logger",
+ "half",
+ "image",
+ "log",
+ "rfd",
+ "serde",
+ "serde_json",
+ "winresource",
+]
+
+[[package]]
 name = "kurbo"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1918,23 +1935,6 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
-
-[[package]]
-name = "lumagrade"
-version = "0.2.0"
-dependencies = [
- "bytemuck",
- "eframe",
- "egui",
- "env_logger",
- "half",
- "image",
- "log",
- "rfd",
- "serde",
- "serde_json",
- "winresource",
-]
 
 [[package]]
 name = "memchr"

@@ -13,7 +13,7 @@ fn next_frame_id() -> u64 {
     NEXT_FRAME_ID.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Identifies the type of media loaded into Lumagrade.
+/// Identifies the type of media loaded into Kromabay.
 /// Video support can plug into this enum and the `MediaSource` trait
 /// without changing the GPU grading pipeline.
 #[derive(Debug, Clone)]

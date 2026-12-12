@@ -26,12 +26,12 @@ pub struct GradingRenderResources {
 impl GradingRenderResources {
     pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("lumagrade_grading_shader"),
+            label: Some("kromabay_grading_shader"),
             source: wgpu::ShaderSource::Wgsl(SHADER_WGSL.into()),
         });
 
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("lumagrade_grading_bgl"),
+            label: Some("kromabay_grading_bgl"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -63,7 +63,7 @@ impl GradingRenderResources {
         });
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("lumagrade_grading_pipeline_layout"),
+            label: Some("kromabay_grading_pipeline_layout"),
             bind_group_layouts: &[Some(&bind_group_layout)],
             immediate_size: 0,
         });
@@ -74,7 +74,7 @@ impl GradingRenderResources {
             &shader,
             target_format,
             Some(wgpu::BlendState::ALPHA_BLENDING),
-            "lumagrade_viewport_pipeline",
+            "kromabay_viewport_pipeline",
         );
 
         let export_pipeline = create_grading_pipeline(
@@ -83,11 +83,11 @@ impl GradingRenderResources {
             &shader,
             wgpu::TextureFormat::Rgba8Unorm,
             Some(wgpu::BlendState::REPLACE),
-            "lumagrade_export_pipeline",
+            "kromabay_export_pipeline",
         );
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("lumagrade_linear_sampler"),
+            label: Some("kromabay_linear_sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             address_mode_w: wgpu::AddressMode::ClampToEdge,
@@ -98,7 +98,7 @@ impl GradingRenderResources {
         });
 
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("lumagrade_grade_uniforms"),
+            label: Some("kromabay_grade_uniforms"),
             size: std::mem::size_of::<GradeUniforms>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -136,7 +136,7 @@ impl GradingRenderResources {
         };
 
         let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("lumagrade_source_frame_tex"),
+            label: Some("kromabay_source_frame_tex"),
             size,
             mip_level_count: 1,
             sample_count: 1,
@@ -165,7 +165,7 @@ impl GradingRenderResources {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("lumagrade_grading_bg"),
+            label: Some("kromabay_grading_bg"),
             layout: &self.bind_group_layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -350,9 +350,77 @@ impl GpuExportJob {
     }
 }
 
+/// Reusable headless GPU grading context for CLI batch processing without opening a window.
+pub struct HeadlessGpuGrader {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    resources: GradingRenderResources,
+    pub adapter_name: String,
+}
+
+impl HeadlessGpuGrader {
+    pub fn new() -> Result<Self, String> {
+        use std::future::Future;
+        use std::pin::pin;
+        use std::task::{Context, Poll, Waker};
+
+        fn block_on<F: Future>(fut: F) -> F::Output {
+            let mut fut = pin!(fut);
+            let waker = Waker::noop();
+            let mut cx = Context::from_waker(waker);
+            loop {
+                match fut.as_mut().poll(&mut cx) {
+                    Poll::Ready(v) => return v,
+                    Poll::Pending => std::thread::yield_now(),
+                }
+            }
+        }
+
+        let instance = wgpu::Instance::default();
+        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            ..Default::default()
+        }))
+        .map_err(|e| format!("Gagal menemukan GPU adapter: {e}"))?;
+
+        let info = adapter.get_info();
+        let adapter_name = format!("{:?} ({})", info.backend, info.name);
+
+        let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("kromabay_headless_device"),
+            required_limits: adapter.limits(),
+            ..Default::default()
+        }))
+        .map_err(|e| format!("Gagal membuat wgpu device: {e}"))?;
+
+        let resources = GradingRenderResources::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+        Ok(Self {
+            device,
+            queue,
+            resources,
+            adapter_name,
+        })
+    }
+
+    pub fn grade_frame_rgba8(
+        &mut self,
+        frame: &Frame,
+        params: &GradeParams,
+    ) -> Result<Vec<u8>, String> {
+        render_graded_rgba8_with_resources(
+            &self.device,
+            &self.queue,
+            &mut self.resources,
+            frame,
+            params,
+        )
+    }
+}
+
 /// Core offscreen GPU grading pass decoupled from `egui_wgpu::RenderState`
-/// so headless tests and future batch/video exporters can invoke it directly.
-#[cfg(test)]
+/// so headless tests and batch/video exporters can invoke it directly.
 pub fn render_graded_rgba8_with_resources(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -391,7 +459,7 @@ fn render_graded_rgba8_from_handles(
     params: &GradeParams,
 ) -> Result<Vec<u8>, String> {
     let out_texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("lumagrade_export_target"),
+        label: Some("kromabay_export_target"),
         size: wgpu::Extent3d {
             width,
             height,
@@ -415,7 +483,7 @@ fn render_graded_rgba8_from_handles(
         [0.0, 0.0, 1.0, 1.0],
     );
     let export_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("lumagrade_export_uniforms"),
+        label: Some("kromabay_export_uniforms"),
         size: std::mem::size_of::<GradeUniforms>() as u64,
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
@@ -428,18 +496,18 @@ fn render_graded_rgba8_from_handles(
     let staging_size = padded_bytes_per_row as u64 * height as u64;
 
     let staging_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("lumagrade_export_staging"),
+        label: Some("kromabay_export_staging"),
         size: staging_size,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
 
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("lumagrade_export_encoder"),
+        label: Some("kromabay_export_encoder"),
     });
 
     let export_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("lumagrade_export_bg"),
+        label: Some("kromabay_export_bg"),
         layout: bind_group_layout,
         entries: &[
             wgpu::BindGroupEntry {
@@ -459,7 +527,7 @@ fn render_graded_rgba8_from_handles(
 
     {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("lumagrade_export_pass"),
+            label: Some("kromabay_export_pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &out_view,
                 depth_slice: None,
@@ -624,12 +692,23 @@ mod tests {
             },
             ..GradeParams::neutral()
         };
+        let curve_stress = GradeParams {
+            curves: crate::grading::ToneCurves {
+                master: crate::grading::CurveChannel::preset_film_matte(),
+                red: crate::grading::CurveChannel::from_points(&[[0.0, 0.02], [0.4, 0.52], [1.0, 0.98]]),
+                green: crate::grading::CurveChannel::preset_soft_s(),
+                blue: crate::grading::CurveChannel::from_points(&[[0.0, 0.06], [0.6, 0.54], [1.0, 0.90]]),
+            },
+            ..GradeParams::neutral()
+        };
         let presets = [
             GradeParams::neutral(),
             GradeParams::built_in_presets()[1].1, // Teal & Orange (Color Wheels)
             GradeParams::built_in_presets()[2].1, // Cinematic Warm
-            GradeParams::built_in_presets()[6].1, // High Contrast B&W
+            GradeParams::built_in_presets()[6].1, // Kodak 2383 Matte (Wheels + Curves)
+            GradeParams::built_in_presets()[7].1, // High Contrast B&W
             wheel_stress,
+            curve_stress,
         ];
 
         for params in presets {

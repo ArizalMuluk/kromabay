@@ -21,6 +21,9 @@ struct GradeUniforms {
     gamma: vec4<f32>,
     gain: vec4<f32>,
     offset: vec4<f32>,
+
+    // 256-entry 1D Tone Curve LUT: [master_y, red, green, blue]
+    curve_lut: array<vec4<f32>, 256>,
 };
 
 @group(0) @binding(0) var src_tex: texture_2d<f32>;
@@ -55,6 +58,7 @@ const REC709: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 const FLAG_BYPASS: u32 = 1u << 0u;
 const FLAG_SPLIT: u32 = 1u << 1u;
 const FLAG_OUTPUT_LINEAR: u32 = 1u << 2u;
+const FLAG_CURVES: u32 = 1u << 3u;
 
 fn linear_to_srgb_ch(c: f32) -> f32 {
     if (c <= 0.0) {
@@ -95,6 +99,24 @@ fn safe_pow(x: f32, e: f32) -> f32 {
         return pow(x, e);
     }
     return 0.0;
+}
+
+fn sample_curve_lut(x: f32, ch: u32) -> f32 {
+    let f = clamp(x, 0.0, 1.0) * 255.0;
+    let i0 = min(u32(floor(f)), 255u);
+    let i1 = min(i0 + 1u, 255u);
+    let frac = f - f32(i0);
+    let v0 = u.curve_lut[i0];
+    let v1 = u.curve_lut[i1];
+    if (ch == 0u) {
+        return mix(v0.x, v1.x, frac);
+    } else if (ch == 1u) {
+        return mix(v0.y, v1.y, frac);
+    } else if (ch == 2u) {
+        return mix(v0.z, v1.z, frac);
+    } else {
+        return mix(v0.w, v1.w, frac);
+    }
 }
 
 fn apply_grade(linear_rgb: vec3<f32>) -> vec3<f32> {
@@ -166,7 +188,21 @@ fn apply_grade(linear_rgb: vec3<f32>) -> vec3<f32> {
     let sat_factor = max(0.0, 1.0 + (u.saturation / 100.0) + vib_amount);
     p = mix(vec3<f32>(luma2), p, sat_factor);
 
-    return clamp(p, vec3<f32>(0.0), vec3<f32>(1.0));
+    var out = clamp(p, vec3<f32>(0.0), vec3<f32>(1.0));
+
+    // 9. Custom Tone Curves (Master Y -> per-channel R, G, B via 256-entry LUT)
+    if ((u.flags & FLAG_CURVES) != 0u) {
+        let mr = sample_curve_lut(out.r, 0u);
+        let mg = sample_curve_lut(out.g, 0u);
+        let mb = sample_curve_lut(out.b, 0u);
+        out = vec3<f32>(
+            sample_curve_lut(mr, 1u),
+            sample_curve_lut(mg, 2u),
+            sample_curve_lut(mb, 3u),
+        );
+    }
+
+    return out;
 }
 
 @fragment

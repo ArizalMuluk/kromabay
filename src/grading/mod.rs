@@ -8,6 +8,7 @@ pub struct LayerVisibility {
     pub tone_light: bool,
     pub color_wheels: bool,
     pub color_presence: bool,
+    pub curves: bool,
 }
 
 impl Default for LayerVisibility {
@@ -17,6 +18,7 @@ impl Default for LayerVisibility {
             tone_light: true,
             color_wheels: true,
             color_presence: true,
+            curves: true,
         }
     }
 }
@@ -98,7 +100,316 @@ pub fn wheel_xy_to_rgb_delta(x: f32, y: f32) -> [f32; 3] {
     ]
 }
 
-/// Core color grading parameters for basic adjustments and 4-way Primaries Color Wheels.
+pub const MAX_CURVE_POINTS: usize = 12;
+
+/// Selects which Tone Curve channel is active in the Curves Deck.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CurveChannelId {
+    Master,
+    Red,
+    Green,
+    Blue,
+}
+
+/// Fixed-capacity monotone cubic Hermite spline curve (up to 12 control points, Copy, zero heap alloc).
+/// Serializes cleanly as a compact JSON array of `[x, y]` pairs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CurveChannel {
+    pub len: u8,
+    pub pts: [[f32; 2]; MAX_CURVE_POINTS],
+}
+
+impl Default for CurveChannel {
+    fn default() -> Self {
+        Self::linear()
+    }
+}
+
+impl CurveChannel {
+    pub const fn linear() -> Self {
+        let mut pts = [[0.0, 0.0]; MAX_CURVE_POINTS];
+        pts[0] = [0.0, 0.0];
+        pts[1] = [1.0, 1.0];
+        Self { len: 2, pts }
+    }
+
+    pub fn from_points(input: &[[f32; 2]]) -> Self {
+        if input.len() < 2 {
+            return Self::linear();
+        }
+        let mut sorted: Vec<[f32; 2]> = input
+            .iter()
+            .take(MAX_CURVE_POINTS)
+            .map(|&[x, y]| [x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)])
+            .collect();
+        sorted.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        // Ensure strictly ascending X with minimal spacing
+        for i in 1..sorted.len() {
+            if sorted[i][0] <= sorted[i - 1][0] + 0.01 {
+                sorted[i][0] = (sorted[i - 1][0] + 0.01).min(1.0);
+            }
+        }
+        // Keep endpoints pinned to X=0.0 and X=1.0
+        sorted[0][0] = 0.0;
+        let last = sorted.len() - 1;
+        sorted[last][0] = 1.0;
+
+        let mut pts = [[0.0, 0.0]; MAX_CURVE_POINTS];
+        for (i, &pt) in sorted.iter().enumerate() {
+            pts[i] = pt;
+        }
+        Self {
+            len: sorted.len() as u8,
+            pts,
+        }
+    }
+
+    pub fn points(&self) -> &[[f32; 2]] {
+        &self.pts[..(self.len as usize).clamp(2, MAX_CURVE_POINTS)]
+    }
+
+    pub fn is_linear(&self) -> bool {
+        let pts = self.points();
+        for &[x, y] in pts {
+            if (y - x).abs() > 1e-4 {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Adds a new interior control point at `(x, y)` in sorted X order, returning its index.
+    pub fn add_point(&mut self, x: f32, y: f32) -> Option<usize> {
+        let n = self.len as usize;
+        if n >= MAX_CURVE_POINTS {
+            return None;
+        }
+        let cx = x.clamp(0.02, 0.98);
+        let cy = y.clamp(0.0, 1.0);
+        // Reject if too close horizontally to an existing point
+        for i in 0..n {
+            if (self.pts[i][0] - cx).abs() < 0.025 {
+                return None;
+            }
+        }
+        let mut insert_at = n;
+        for i in 0..n {
+            if cx < self.pts[i][0] {
+                insert_at = i;
+                break;
+            }
+        }
+        for i in (insert_at..n).rev() {
+            self.pts[i + 1] = self.pts[i];
+        }
+        self.pts[insert_at] = [cx, cy];
+        self.len = (n + 1) as u8;
+        Some(insert_at)
+    }
+
+    /// Moves control point `idx`, keeping endpoints pinned to X=0/X=1 and interior points ordered.
+    pub fn move_point(&mut self, idx: usize, x: f32, y: f32) {
+        let n = self.len as usize;
+        if idx >= n {
+            return;
+        }
+        let cy = y.clamp(0.0, 1.0);
+        if idx == 0 {
+            self.pts[0] = [0.0, cy];
+        } else if idx == n - 1 {
+            self.pts[idx] = [1.0, cy];
+        } else {
+            let min_x = self.pts[idx - 1][0] + 0.02;
+            let max_x = self.pts[idx + 1][0] - 0.02;
+            self.pts[idx] = [x.clamp(min_x, max_x), cy];
+        }
+    }
+
+    /// Removes an interior control point (endpoints 0 and len-1 cannot be removed).
+    pub fn remove_point(&mut self, idx: usize) -> bool {
+        let n = self.len as usize;
+        if n <= 2 || idx == 0 || idx >= n - 1 {
+            return false;
+        }
+        for i in idx..(n - 1) {
+            self.pts[i] = self.pts[i + 1];
+        }
+        self.pts[n - 1] = [0.0, 0.0];
+        self.len = (n - 1) as u8;
+        true
+    }
+
+    /// Fritsch-Carlson monotone cubic Hermite spline evaluation (zero overshoot, smooth S-curves).
+    pub fn evaluate(&self, x: f32) -> f32 {
+        let pts = self.points();
+        let n = pts.len();
+        let x = x.clamp(0.0, 1.0);
+        if x <= pts[0][0] {
+            return pts[0][1].clamp(0.0, 1.0);
+        }
+        if x >= pts[n - 1][0] {
+            return pts[n - 1][1].clamp(0.0, 1.0);
+        }
+        if n == 2 {
+            let h = (pts[1][0] - pts[0][0]).max(1e-5);
+            let t = (x - pts[0][0]) / h;
+            return mix(pts[0][1], pts[1][1], t).clamp(0.0, 1.0);
+        }
+
+        let mut d = [0.0f32; MAX_CURVE_POINTS];
+        let mut m = [0.0f32; MAX_CURVE_POINTS];
+        for k in 0..(n - 1) {
+            let h = (pts[k + 1][0] - pts[k][0]).max(1e-5);
+            d[k] = (pts[k + 1][1] - pts[k][1]) / h;
+        }
+        m[0] = d[0];
+        m[n - 1] = d[n - 2];
+        for k in 1..(n - 1) {
+            if d[k - 1] * d[k] <= 0.0 {
+                m[k] = 0.0;
+            } else {
+                m[k] = 0.5 * (d[k - 1] + d[k]);
+            }
+        }
+        for k in 0..(n - 1) {
+            if d[k].abs() < 1e-6 {
+                m[k] = 0.0;
+                m[k + 1] = 0.0;
+            } else {
+                let alpha = m[k] / d[k];
+                let beta = m[k + 1] / d[k];
+                let sq = alpha * alpha + beta * beta;
+                if sq > 9.0 {
+                    let tau = 3.0 / sq.sqrt();
+                    m[k] = tau * alpha * d[k];
+                    m[k + 1] = tau * beta * d[k];
+                }
+            }
+        }
+
+        let mut seg = n - 2;
+        for k in 0..(n - 1) {
+            if x <= pts[k + 1][0] {
+                seg = k;
+                break;
+            }
+        }
+        let h = (pts[seg + 1][0] - pts[seg][0]).max(1e-5);
+        let t = ((x - pts[seg][0]) / h).clamp(0.0, 1.0);
+        let t2 = t * t;
+        let t3 = t2 * t;
+        let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+        let h10 = t3 - 2.0 * t2 + t;
+        let h01 = -2.0 * t3 + 3.0 * t2;
+        let h11 = t3 - t2;
+        (h00 * pts[seg][1] + h10 * h * m[seg] + h01 * pts[seg + 1][1] + h11 * h * m[seg + 1])
+            .clamp(0.0, 1.0)
+    }
+
+    /// Quick studio curve presets
+    pub fn preset_soft_s() -> Self {
+        Self::from_points(&[[0.0, 0.0], [0.25, 0.21], [0.75, 0.79], [1.0, 1.0]])
+    }
+
+    pub fn preset_film_matte() -> Self {
+        Self::from_points(&[[0.0, 0.055], [0.22, 0.19], [0.76, 0.80], [1.0, 0.96]])
+    }
+
+    pub fn preset_punch_s() -> Self {
+        Self::from_points(&[[0.0, 0.0], [0.22, 0.14], [0.50, 0.50], [0.78, 0.86], [1.0, 1.0]])
+    }
+}
+
+impl Serialize for CurveChannel {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.points().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for CurveChannel {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let pts = Vec::<[f32; 2]>::deserialize(deserializer)?;
+        Ok(Self::from_points(&pts))
+    }
+}
+
+/// 4-channel Custom Tone Curves (Master Y + R / G / B) matching DaVinci Resolve Custom Curves.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToneCurves {
+    pub master: CurveChannel,
+    pub red: CurveChannel,
+    pub green: CurveChannel,
+    pub blue: CurveChannel,
+}
+
+impl Default for ToneCurves {
+    fn default() -> Self {
+        Self::linear()
+    }
+}
+
+impl ToneCurves {
+    pub const fn linear() -> Self {
+        Self {
+            master: CurveChannel::linear(),
+            red: CurveChannel::linear(),
+            green: CurveChannel::linear(),
+            blue: CurveChannel::linear(),
+        }
+    }
+
+    pub fn is_linear(&self) -> bool {
+        self.master.is_linear()
+            && self.red.is_linear()
+            && self.green.is_linear()
+            && self.blue.is_linear()
+    }
+
+    pub fn channel(&self, id: CurveChannelId) -> &CurveChannel {
+        match id {
+            CurveChannelId::Master => &self.master,
+            CurveChannelId::Red => &self.red,
+            CurveChannelId::Green => &self.green,
+            CurveChannelId::Blue => &self.blue,
+        }
+    }
+
+    pub fn channel_mut(&mut self, id: CurveChannelId) -> &mut CurveChannel {
+        match id {
+            CurveChannelId::Master => &mut self.master,
+            CurveChannelId::Red => &mut self.red,
+            CurveChannelId::Green => &mut self.green,
+            CurveChannelId::Blue => &mut self.blue,
+        }
+    }
+
+    /// Bakes all 4 channels into a 256-entry `[master, red, green, blue]` LUT for GPU & CPU parity.
+    pub fn bake_lut_rgba(&self) -> [[f32; 4]; 256] {
+        let mut lut = [[0.0f32; 4]; 256];
+        for (i, slot) in lut.iter_mut().enumerate() {
+            let x = i as f32 / 255.0;
+            *slot = [
+                self.master.evaluate(x),
+                self.red.evaluate(x),
+                self.green.evaluate(x),
+                self.blue.evaluate(x),
+            ];
+        }
+        lut
+    }
+}
+
+#[inline]
+fn sample_curve_lut_ch(lut: &[[f32; 4]; 256], x: f32, ch: usize) -> f32 {
+    let f = x.clamp(0.0, 1.0) * 255.0;
+    let i0 = (f.floor() as usize).min(255);
+    let i1 = (i0 + 1).min(255);
+    let frac = f - i0 as f32;
+    mix(lut[i0][ch], lut[i1][ch], frac)
+}
+
+/// Core color grading parameters for basic adjustments, 4-way Color Wheels, and Custom Tone Curves.
 /// Serializable as JSON presets (`#[serde(default)]` preserves compatibility with older presets).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -131,6 +442,8 @@ pub struct GradeParams {
     pub gain: ColorWheel,
     /// Primaries Offset color wheel (global printer-lights shift)
     pub offset: ColorWheel,
+    /// Custom Tone Curves (Master Y + R / G / B monotone cubic splines)
+    pub curves: ToneCurves,
 }
 
 impl Default for GradeParams {
@@ -156,6 +469,7 @@ impl GradeParams {
             gamma: ColorWheel::neutral(),
             gain: ColorWheel::neutral(),
             offset: ColorWheel::neutral(),
+            curves: ToneCurves::linear(),
         }
     }
 
@@ -168,6 +482,10 @@ impl GradeParams {
             || !self.gamma.is_neutral()
             || !self.gain.is_neutral()
             || !self.offset.is_neutral()
+    }
+
+    pub fn has_curves_grade(&self) -> bool {
+        !self.curves.is_linear()
     }
 
     /// Returns effective parameters after applying non-destructive serial node bypass toggles.
@@ -194,6 +512,9 @@ impl GradeParams {
         if !vis.color_presence {
             out.vibrance = 0.0;
             out.saturation = 0.0;
+        }
+        if !vis.curves {
+            out.curves = ToneCurves::linear();
         }
         out
     }
@@ -292,6 +613,33 @@ impl GradeParams {
                 },
             ),
             (
+                "Kodak 2383 Matte",
+                GradeParams {
+                    highlights: -18.0,
+                    shadows: 8.0,
+                    temperature: 8.0,
+                    vibrance: 10.0,
+                    saturation: -8.0,
+                    lift: ColorWheel {
+                        x: -0.10,
+                        y: -0.14,
+                        luma: 0.0,
+                    },
+                    gain: ColorWheel {
+                        x: 0.14,
+                        y: 0.08,
+                        luma: 0.02,
+                    },
+                    curves: ToneCurves {
+                        master: CurveChannel::preset_film_matte(),
+                        red: CurveChannel::from_points(&[[0.0, 0.0], [0.65, 0.67], [1.0, 0.99]]),
+                        green: CurveChannel::linear(),
+                        blue: CurveChannel::from_points(&[[0.0, 0.03], [0.50, 0.49], [1.0, 0.93]]),
+                    },
+                    ..GradeParams::neutral()
+                },
+            ),
+            (
                 "High Contrast B&W",
                 GradeParams {
                     exposure: 0.1,
@@ -323,13 +671,13 @@ impl GradePreset {
     pub fn new(name: impl Into<String>, params: GradeParams) -> Self {
         Self {
             name: name.into(),
-            version: 2,
+            version: 3,
             params,
         }
     }
 }
 
-/// GPU-aligned uniform buffer struct matching `shader.wgsl` (128 bytes, 16-byte aligned).
+/// GPU-aligned uniform buffer struct matching `shader.wgsl` (4224 bytes, 16-byte aligned).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct GradeUniforms {
@@ -348,7 +696,7 @@ pub struct GradeUniforms {
     pub saturation: f32,
     /// Split-screen wipe position in image UV X [0.0, 1.0]. Pixels with img_uv.x < split_x show original.
     pub split_x: f32,
-    /// Bitflags: bit 0 = bypass (show original), bit 1 = split_enabled, bit 2 = output_linear
+    /// Bitflags: bit 0 = bypass, bit 1 = split_enabled, bit 2 = output_linear, bit 3 = curves_active
     pub flags: u32,
     // vec4 #3: image bounds in normalized canvas coordinates [min_x, min_y, max_x, max_y]
     pub img_rect: [f32; 4],
@@ -357,12 +705,15 @@ pub struct GradeUniforms {
     pub gamma: [f32; 4],
     pub gain: [f32; 4],
     pub offset: [f32; 4],
+    // 256-entry 1D Tone Curve LUT: [master_y, red, green, blue]
+    pub curve_lut: [[f32; 4]; 256],
 }
 
 impl GradeUniforms {
     pub const FLAG_BYPASS: u32 = 1 << 0;
     pub const FLAG_SPLIT: u32 = 1 << 1;
     pub const FLAG_OUTPUT_LINEAR: u32 = 1 << 2;
+    pub const FLAG_CURVES: u32 = 1 << 3;
 
     pub fn from_params(
         params: &GradeParams,
@@ -382,6 +733,13 @@ impl GradeUniforms {
         if output_linear {
             flags |= Self::FLAG_OUTPUT_LINEAR;
         }
+        let curves_active = params.has_curves_grade();
+        let curve_lut = if curves_active {
+            flags |= Self::FLAG_CURVES;
+            params.curves.bake_lut_rgba()
+        } else {
+            [[0.0; 4]; 256]
+        };
         Self {
             exposure: params.exposure,
             contrast: params.contrast,
@@ -400,6 +758,7 @@ impl GradeUniforms {
             gamma: params.gamma.to_vec4(),
             gain: params.gain.to_vec4(),
             offset: params.offset.to_vec4(),
+            curve_lut,
         }
     }
 }
@@ -502,14 +861,42 @@ impl Default for ParadeData {
     }
 }
 
-/// Computes both Histogram and RGB Parade in a single fast pass over a downsampled linear RGB grid.
+/// Real-time BT.709 Cb/Cr Vectorscope density grid (DaVinci Resolve Scopes).
+#[derive(Debug, Clone)]
+pub struct VectorscopeData {
+    pub size: usize,
+    pub bins: Vec<u16>,
+    pub max_density: u16,
+}
+
+impl Default for VectorscopeData {
+    fn default() -> Self {
+        let size = 64;
+        Self {
+            size,
+            bins: vec![0; size * size],
+            max_density: 1,
+        }
+    }
+}
+
+/// Converts sRGB `[r, g, b]` in `0..=1` to normalized BT.709 chroma coordinates `(u, v)` in `-1..=1`
+/// where `u = 2 * Cb` (horizontal) and `v = 2 * Cr` (vertical, `+v` up).
+#[inline]
+pub fn srgb_to_bt709_uv(rgb: [f32; 3]) -> [f32; 2] {
+    let cb = -0.114_572 * rgb[0] - 0.385_428 * rgb[1] + 0.5 * rgb[2];
+    let cr = 0.5 * rgb[0] - 0.454_153 * rgb[1] - 0.045_847 * rgb[2];
+    [(cb * 2.0).clamp(-1.0, 1.0), (cr * 2.0).clamp(-1.0, 1.0)]
+}
+
+/// Computes Histogram, RGB Parade, and BT.709 Vectorscope in a single fast pass.
 pub fn compute_scopes(
     grid_w: usize,
     grid_h: usize,
     linear_grid: &[[f32; 3]],
     params: &GradeParams,
     bypass: bool,
-) -> (HistogramData, ParadeData) {
+) -> (HistogramData, ParadeData, VectorscopeData) {
     let mut hist = HistogramData::default();
     let bins = 64usize;
     let width = grid_w.max(1);
@@ -521,12 +908,20 @@ pub fn compute_scopes(
         b: vec![0; width * bins],
         max_density: 1,
     };
+    let vs_size = 64usize;
+    let mut vscope = VectorscopeData {
+        size: vs_size,
+        bins: vec![0; vs_size * vs_size],
+        max_density: 1,
+    };
 
     if grid_w == 0 || grid_h == 0 || linear_grid.len() < grid_w * grid_h {
-        return (hist, parade);
+        return (hist, parade, vscope);
     }
 
+    let curve_lut = (!bypass && params.has_curves_grade()).then(|| params.curves.bake_lut_rgba());
     let mut max_d = 1u16;
+    let mut max_vs = 1u16;
     for y in 0..grid_h {
         let row_base = y * grid_w;
         for x in 0..grid_w {
@@ -538,7 +933,7 @@ pub fn compute_scopes(
                     linear_to_srgb_channel_unclamped(lin[2]).clamp(0.0, 1.0),
                 ]
             } else {
-                apply_grade_cpu(lin, params)
+                apply_grade_cpu_with_lut(lin, params, curve_lut.as_ref())
             };
 
             let ri = (srgb[0] * 255.0).round().clamp(0.0, 255.0) as usize;
@@ -565,6 +960,25 @@ pub fn compute_scopes(
                 .max(parade.r[ir])
                 .max(parade.g[ig])
                 .max(parade.b[ib]);
+
+            let uv = srgb_to_bt709_uv(srgb);
+            let vx = (((uv[0] * 0.5 + 0.5) * (vs_size - 1) as f32).round() as usize)
+                .min(vs_size - 1);
+            let vy = (((0.5 - uv[1] * 0.5) * (vs_size - 1) as f32).round() as usize)
+                .min(vs_size - 1);
+            let iv = vy * vs_size + vx;
+            vscope.bins[iv] = vscope.bins[iv].saturating_add(1);
+            // Ignore dead-center neutral spike when normalizing chroma phosphor brightness
+            let dist2 = uv[0] * uv[0] + uv[1] * uv[1];
+            if dist2 > 0.0025 {
+                max_vs = max_vs.max(vscope.bins[iv]);
+            }
+        }
+    }
+
+    if max_vs <= 1 {
+        for &c in &vscope.bins {
+            max_vs = max_vs.max(c);
         }
     }
 
@@ -587,8 +1001,9 @@ pub fn compute_scopes(
     }
     hist.max_count = peak.max(1);
     parade.max_density = max_d.max(1);
+    vscope.max_density = max_vs.max(1);
 
-    (hist, parade)
+    (hist, parade, vscope)
 }
 
 /// Rec.709 luminance weights.
@@ -635,6 +1050,15 @@ pub fn dot_luma(rgb: [f32; 3]) -> f32 {
 /// Input: linear RGB `[r, g, b]` (0.0..=1.0+ linear light).
 /// Output: sRGB `[r, g, b]` clamped to `0.0..=1.0`.
 pub fn apply_grade_cpu(linear_rgb: [f32; 3], params: &GradeParams) -> [f32; 3] {
+    let lut = params.has_curves_grade().then(|| params.curves.bake_lut_rgba());
+    apply_grade_cpu_with_lut(linear_rgb, params, lut.as_ref())
+}
+
+fn apply_grade_cpu_with_lut(
+    linear_rgb: [f32; 3],
+    params: &GradeParams,
+    curve_lut: Option<&[[f32; 4]; 256]>,
+) -> [f32; 3] {
     // 1. Exposure in linear light (EV stops)
     let exp_mult = 2.0_f32.powf(params.exposure);
     let mut rgb = [
@@ -727,11 +1151,21 @@ pub fn apply_grade_cpu(linear_rgb: [f32; 3], params: &GradeParams) -> [f32; 3] {
         *ch = mix(luma2, *ch, sat_factor);
     }
 
-    [
+    let mut out = [
         p[0].clamp(0.0, 1.0),
         p[1].clamp(0.0, 1.0),
         p[2].clamp(0.0, 1.0),
-    ]
+    ];
+
+    // 9. Custom Tone Curves (Master Y -> per-channel R, G, B via 256-entry LUT)
+    if let Some(lut) = curve_lut {
+        for i in 0..3 {
+            let m = sample_curve_lut_ch(lut, out[i], 0);
+            out[i] = sample_curve_lut_ch(lut, m, i + 1);
+        }
+    }
+
+    out
 }
 
 #[cfg(test)]
@@ -890,23 +1324,62 @@ mod tests {
 
     #[test]
     fn uniforms_size_and_alignment() {
-        assert_eq!(std::mem::size_of::<GradeUniforms>(), 128);
+        assert_eq!(std::mem::size_of::<GradeUniforms>(), 4224);
+    }
+
+    #[test]
+    fn curve_linear_is_identity() {
+        let c = CurveChannel::linear();
+        assert!(c.is_linear());
+        for i in 0..=20 {
+            let x = i as f32 / 20.0;
+            assert!((c.evaluate(x) - x).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn curve_monotone_cubic_has_no_overshoot() {
+        let c = CurveChannel::from_points(&[[0.0, 0.0], [0.25, 0.15], [0.75, 0.85], [1.0, 1.0]]);
+        let mut prev = -1.0f32;
+        for i in 0..=100 {
+            let y = c.evaluate(i as f32 / 100.0);
+            assert!(y >= prev - 1e-5, "curve must remain monotonic: {y} < {prev}");
+            prev = y;
+        }
+    }
+
+    #[test]
+    fn curve_matte_lifts_black_floor() {
+        let params = GradeParams {
+            curves: ToneCurves {
+                master: CurveChannel::preset_film_matte(),
+                ..ToneCurves::linear()
+            },
+            ..GradeParams::neutral()
+        };
+        let black = apply_grade_cpu([0.0, 0.0, 0.0], &params);
+        assert!(black[0] > 0.04, "film matte curve should lift pure black");
+    }
+
+    #[test]
+    fn vectorscope_places_pure_red_in_red_quadrant() {
+        let uv = srgb_to_bt709_uv([1.0, 0.0, 0.0]);
+        assert!(uv[0] < 0.0 && uv[1] > 0.9, "pure red should sit at top-left Cr+ quadrant: {uv:?}");
     }
 
     #[test]
     fn layer_visibility_mutes_selected_groups() {
-        let p = GradeParams::built_in_presets()[1].1; // Teal & Orange (uses color wheels)
-        let muted_wheels = p.with_visibility(LayerVisibility {
+        let p = GradeParams::built_in_presets()[6].1; // Kodak 2383 Matte (uses wheels + curves)
+        let muted = p.with_visibility(LayerVisibility {
             white_balance: true,
             tone_light: true,
             color_wheels: false,
             color_presence: true,
+            curves: false,
         });
-        assert!(muted_wheels.lift.is_neutral());
-        assert!(muted_wheels.gamma.is_neutral());
-        assert!(muted_wheels.gain.is_neutral());
-        assert!(muted_wheels.offset.is_neutral());
-        assert_eq!(muted_wheels.contrast, p.contrast);
+        assert!(muted.lift.is_neutral());
+        assert!(muted.curves.is_linear());
+        assert_eq!(muted.highlights, p.highlights);
     }
 
     #[test]
@@ -917,12 +1390,14 @@ mod tests {
     }
 
     #[test]
-    fn scopes_compute_parade_and_histogram() {
+    fn scopes_compute_parade_histogram_and_vectorscope() {
         let grid = vec![[0.5, 0.2, 0.1]; 16 * 8];
-        let (h, p) = compute_scopes(16, 8, &grid, &GradeParams::neutral(), false);
+        let (h, p, v) = compute_scopes(16, 8, &grid, &GradeParams::neutral(), false);
         assert_eq!(p.width, 16);
         assert_eq!(p.bins, 64);
         assert!(p.max_density >= 8);
         assert!(h.max_count >= 128);
+        assert_eq!(v.size, 64);
+        assert!(v.max_density >= 1);
     }
 }

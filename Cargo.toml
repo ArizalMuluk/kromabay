@@ -1,10 +1,10 @@
 [package]
-name = "lumagrade"
-version = "0.2.0"
+name = "kromabay"
+version = "0.3.0"
 edition = "2024"
-description = "Lumagrade - Cross-platform GPU-accelerated color grading studio for Linux and Windows"
+description = "Kromabay - Cross-platform GPU-accelerated color grading studio for Linux and Windows"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/ArizalMuluk/lumagrade"
+repository = "https://github.com/ArizalMuluk/kromabay"
 
 [dependencies]
 eframe = { version = "0.38.0", default-features = true }

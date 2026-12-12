@@ -1,13 +1,13 @@
-# Contributing to Lumagrade
+# Contributing to Kromabay
 
-Thank you for your interest in contributing to **Lumagrade**! This project is developed openly and welcomes bug reports, UI refinements, math/shader improvements, and new color grading tools.
+Thank you for your interest in contributing to **Kromabay**! This project is developed openly and welcomes bug reports, UI refinements, math/shader improvements, and new color grading tools.
 
 ## Getting Started
 
 1. Fork the repository on GitHub and clone your fork:
    ```bash
-   git clone https://github.com/<your-username>/lumagrade.git
-   cd lumagrade
+   git clone https://github.com/<your-username>/kromabay.git
+   cd kromabay
    ```
 2. On Linux, make sure `pkg-config` and `libgtk-3-dev` (or equivalent for your distro) are installed.
 3. Build and run tests:
@@ -20,7 +20,7 @@ Thank you for your interest in contributing to **Lumagrade**! This project is de
 
 - **Keep GPU and CPU math in sync**: Any change to the color grading pipeline in `src/gpu/shader.wgsl` must match `apply_grade_cpu` in `src/grading/mod.rs`. Make sure `wgsl_gpu_pipeline_matches_cpu_reference` passes.
 - **Keep the UI responsive**: Avoid blocking the UI thread with heavy file I/O, image encoding/decoding, or synchronous GPU readbacks.
-- **Stay consistent with the UI style**: Lumagrade uses a neutral Graphite Dark palette, vector `UiIcon` line icons (no emojis in the app UI), sentence-case labels, and monospace tabular readouts.
+- **Stay consistent with the UI style**: Kromabay uses a neutral Graphite Dark palette, vector `UiIcon` line icons (no emojis in the app UI), sentence-case labels, and monospace tabular readouts.
 - **Small, focused pull requests**: One feature or bug fix per PR makes review faster and easier.
 
 ## Submitting a Pull Request

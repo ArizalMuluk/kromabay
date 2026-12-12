@@ -1,8 +1,11 @@
 /target
 /dist
 /skills
+/input
 /unslop
 *.tar.gz
 *.zip
 .DS_Store
 Thumbs.db
+/inputs
+/outputs

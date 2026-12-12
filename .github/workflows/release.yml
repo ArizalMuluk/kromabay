@@ -36,19 +36,19 @@ jobs:
       - name: Package Linux archive
         run: |
           mkdir -p dist/assets/icons dist/packaging/linux
-          cp target/release/lumagrade dist/
-          cp assets/icons/lumagrade_128.png dist/assets/icons/
-          cp assets/icons/lumagrade_256.png dist/assets/icons/
-          cp assets/icons/lumagrade.png dist/assets/icons/
-          cp packaging/linux/lumagrade.desktop dist/packaging/linux/
+          cp target/release/kromabay dist/
+          cp assets/icons/kromabay_128.png dist/assets/icons/
+          cp assets/icons/kromabay_256.png dist/assets/icons/
+          cp assets/icons/kromabay.png dist/assets/icons/
+          cp packaging/linux/kromabay.desktop dist/packaging/linux/
           cp README.md LICENSE dist/
-          tar -czf lumagrade-linux-x86_64.tar.gz -C dist .
+          tar -czf kromabay-linux-x86_64.tar.gz -C dist .
 
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v4
         with:
-          name: lumagrade-linux-x86_64
-          path: lumagrade-linux-x86_64.tar.gz
+          name: kromabay-linux-x86_64
+          path: kromabay-linux-x86_64.tar.gz
 
   build-windows:
     name: Build Windows (x86_64)
@@ -69,17 +69,17 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item target\release\lumagrade.exe dist\
-          Copy-Item assets\icons\lumagrade.ico dist\
+          Copy-Item target\release\kromabay.exe dist\
+          Copy-Item assets\icons\kromabay.ico dist\
           Copy-Item README.md dist\
           Copy-Item LICENSE dist\
-          Compress-Archive -Path dist\* -DestinationPath lumagrade-windows-x86_64.zip -Force
+          Compress-Archive -Path dist\* -DestinationPath kromabay-windows-x86_64.zip -Force
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
-          name: lumagrade-windows-x86_64
-          path: lumagrade-windows-x86_64.zip
+          name: kromabay-windows-x86_64
+          path: kromabay-windows-x86_64.zip
 
   publish-release:
     name: Publish GitHub Release
@@ -98,5 +98,5 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            release-artifacts/lumagrade-linux-x86_64.tar.gz
-            release-artifacts/lumagrade-windows-x86_64.zip
+            release-artifacts/kromabay-linux-x86_64.tar.gz
+            release-artifacts/kromabay-windows-x86_64.zip
